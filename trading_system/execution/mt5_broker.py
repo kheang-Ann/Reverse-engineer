@@ -7,6 +7,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from trading_system.core.models import SignalResult, TradeTelemetry
+from trading_system.core.symbols import (
+    cent_to_major_amount,
+    discover_broker_symbols,
+    format_money,
+    is_cent_account,
+    resolve_mt5_symbol,
+)
 from trading_system.journal.store import (
     append_journal_row,
     append_telemetry,
@@ -22,6 +29,9 @@ class MT5Broker:
         self.mt5: Any = None
         self.logged_closed_deals: set[str] = load_existing_close_tickets()
         self.position_meta: dict[int, dict[str, Any]] = {}
+        self.last_symbol_meta: dict[str, Any] = {}
+        self.account_currency: str = "USD"
+        self.is_cent: bool = False
 
     def connect(self) -> None:
         try:
@@ -39,8 +49,13 @@ class MT5Broker:
             finally:
                 self.mt5 = None
 
-    def get_account_snapshot(self) -> Optional[dict[str, Any]]:
-        """Read real MT5 account balance, equity, floating profit, currency, and account metadata."""
+    def get_account_snapshot(
+        self,
+        *,
+        include_symbols: bool = False,
+        account_mode: str = "AUTO",
+    ) -> Optional[dict[str, Any]]:
+        """Read real MT5 account balance, equity, floating profit, currency, Cent flag, and metadata."""
         if self.mt5 is None:
             return None
         acct = self.mt5.account_info()
@@ -58,36 +73,69 @@ class MT5Broker:
             acct_type = "Contest"
         else:
             acct_type = "MT5"
-        return {
-            "balance": float(getattr(acct, "balance", 0.0)),
-            "equity": float(getattr(acct, "equity", 0.0)),
+        balance = float(getattr(acct, "balance", 0.0))
+        equity = float(getattr(acct, "equity", 0.0))
+        currency = str(getattr(acct, "currency", "USD") or "USD")
+        server = str(getattr(acct, "server", "") or "")
+        is_cent = is_cent_account(currency=currency, server=server)
+        self.account_currency = currency
+        self.is_cent = is_cent
+
+        major_bal = cent_to_major_amount(balance, currency) if is_cent else None
+        major_eq = cent_to_major_amount(equity, currency) if is_cent else None
+        snap: dict[str, Any] = {
+            "balance": balance,
+            "equity": equity,
             "profit": float(getattr(acct, "profit", 0.0)),
             "margin_free": float(getattr(acct, "margin_free", 0.0)),
-            "currency": str(getattr(acct, "currency", "USD") or "USD"),
+            "currency": currency,
+            "is_cent": is_cent,
+            "major_currency": major_bal[1] if major_bal else currency,
+            "major_balance": major_bal[0] if major_bal else balance,
+            "major_equity": major_eq[0] if major_eq else equity,
             "login": int(getattr(acct, "login", 0) or 0),
-            "server": str(getattr(acct, "server", "") or ""),
+            "server": server,
             "account_type": acct_type,
         }
+        if include_symbols:
+            snap["available_symbols"] = list(
+                discover_broker_symbols(self.mt5, is_cent=is_cent, account_mode=account_mode)
+            )
+        return snap
 
     @classmethod
-    def fetch_account_snapshot(cls) -> Optional[dict[str, Any]]:
+    def fetch_account_snapshot(
+        cls,
+        *,
+        include_symbols: bool = False,
+        account_mode: str = "AUTO",
+    ) -> Optional[dict[str, Any]]:
         """One-shot MT5 connect -> fetch real account snapshot -> disconnect."""
         broker = cls()
         try:
             broker.connect()
-            return broker.get_account_snapshot()
+            return broker.get_account_snapshot(include_symbols=include_symbols, account_mode=account_mode)
         finally:
             broker.disconnect()
 
-    def resolve_symbol(self, symbol: str) -> str:
-        if self.mt5.symbol_info(symbol) is None:
-            matches = self.mt5.symbols_get(group=f"*{symbol}*")
-            if not matches:
-                raise RuntimeError(f"Symbol '{symbol}' not found on MT5 broker.")
-            symbol = matches[0].name
-        if not self.mt5.symbol_select(symbol, True):
-            raise RuntimeError(f"Could not select '{symbol}' in Market Watch: {self.mt5.last_error()}")
-        return symbol
+    def resolve_symbol(
+        self,
+        symbol: str,
+        *,
+        account_mode: str = "AUTO",
+        require_tradeable: bool = True,
+    ) -> str:
+        resolved, meta = resolve_mt5_symbol(
+            self.mt5,
+            symbol,
+            account_mode=account_mode,
+            require_tradeable=require_tradeable,
+        )
+        self.last_symbol_meta = meta
+        self.is_cent = bool(meta.get("is_cent", self.is_cent))
+        if meta.get("currency"):
+            self.account_currency = str(meta["currency"])
+        return resolved
 
     def resolve_timeframe(self, tf_name: str) -> int:
         return {
@@ -163,13 +211,15 @@ class MT5Broker:
 
         # Pre-trade real margin check
         acct = self.mt5.account_info()
+        acct_cur = str(getattr(acct, "currency", self.account_currency) or self.account_currency) if acct is not None else self.account_currency
         calc_margin_fn = getattr(self.mt5, "order_calc_margin", None)
         if acct is not None and callable(calc_margin_fn):
             req_margin = calc_margin_fn(order_type, symbol, lots, entry)
             free_margin = float(getattr(acct, "margin_free", 0.0))
             if req_margin is not None and req_margin > 0 and free_margin > 0 and req_margin > free_margin * 0.95:
                 on_log(
-                    f"ORDER BLOCKED ({sig.signal}): Insufficient free margin (need ${req_margin:,.2f}, free ${free_margin:,.2f}).",
+                    f"ORDER BLOCKED ({sig.signal}): Insufficient free margin "
+                    f"(need {format_money(req_margin, acct_cur)}, free {format_money(free_margin, acct_cur)}).",
                     "ERROR",
                 )
                 return None
@@ -496,7 +546,12 @@ class MT5Broker:
                     reason_context=" | ".join(ctx_parts),
                     mistake_tags=mistake_tags,
                 ))
-                on_log(f"[CLOSED DEAL] #{tkt_str} {outcome} Net=${net_profit:+.2f} @ {d.price}", "ORDER" if net_profit >= 0 else "WARN")
+                acct = self.mt5.account_info()
+                acct_cur = str(getattr(acct, "currency", self.account_currency) or self.account_currency) if acct is not None else self.account_currency
+                on_log(
+                    f"[CLOSED DEAL] #{tkt_str} {outcome} Net={format_money(net_profit, acct_cur, signed=True)} @ {d.price}",
+                    "ORDER" if net_profit >= 0 else "WARN",
+                )
                 closed_events.append({"ticket": tkt_str, "outcome": outcome, "pnl": net_profit})
 
         return closed_events

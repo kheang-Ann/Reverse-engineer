@@ -11,6 +11,7 @@ from matplotlib.figure import Figure
 
 from trading_system.core.config import JOURNAL_PATH
 from trading_system.core.models import JournalAnalysis
+from trading_system.core.symbols import format_money, is_cent_symbol
 from trading_system.journal import analyze_journal, repair_journal_file
 from trading_system.ui.theme import (
     AMBER,
@@ -120,18 +121,32 @@ class JournalTab(ttk.Frame):
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         jy.pack(side=tk.RIGHT, fill=tk.Y)
 
+    def _display_currency(self, a: JournalAnalysis) -> str:
+        cur = getattr(self.app, "account_currency", "USD") or "USD"
+        if getattr(self.app, "last_account_snapshot", None) is not None:
+            return cur
+        closed_syms = [
+            (r.get("symbol") or "").strip()
+            for r in a.display_rows
+            if (r.get("outcome") or "").upper() != "OPEN" and (r.get("symbol") or "").strip()
+        ]
+        if closed_syms and all(is_cent_symbol(s) for s in closed_syms):
+            return "USC"
+        return cur
+
     def refresh(self, analysis: Optional[JournalAnalysis] = None) -> JournalAnalysis:
         a = analysis or analyze_journal(JOURNAL_PATH)
         self.last_analysis = a
+        cur = self._display_currency(a)
 
-        self.net_var.set(f"${a.true_net_pnl:+,.2f}")
+        self.net_var.set(format_money(a.true_net_pnl, cur, signed=True))
         self.net_lbl.configure(fg=GREEN if a.true_net_pnl >= 0 else RED)
-        self.net_sub.set(f"{a.unique_close_count} unique closed (raw ${a.raw_reported_pnl:+,.0f})")
+        self.net_sub.set(f"{a.unique_close_count} unique closed (raw {format_money(a.raw_reported_pnl, cur, signed=True)})")
         self.wr_var.set(f"{a.true_win_rate:.1f}%")
         self.wr_sub.set(f"TP: {a.tp_wins} | BE: {a.be_count} | SL: {a.sl_losses}")
         self.pf_var.set(f"{a.profit_factor:.2f}")
-        self.pf_sub.set(f"Payoff: {a.payoff_ratio:.2f}x | Exp: ${a.expectancy_usd:+.1f}")
-        self.dd_var.set(f"-${a.max_drawdown_usd:,.2f}")
+        self.pf_sub.set(f"Payoff: {a.payoff_ratio:.2f}x | Exp: {format_money(a.expectancy_usd, cur, signed=True)}")
+        self.dd_var.set(format_money(-a.max_drawdown_usd, cur) if a.max_drawdown_usd > 0 else format_money(0.0, cur))
         self.dd_sub.set(f"Max Consec Loss: {a.max_consec_losses}")
         n_crit = sum(1 for d in a.diagnostics if d.severity in ("CRITICAL", "WARNING"))
         self.issues_var.set(str(n_crit))
@@ -142,14 +157,15 @@ class JournalTab(ttk.Frame):
         for idx, d in enumerate(a.diagnostics):
             self.diag_tree.insert("", tk.END, iid=str(idx), values=(d.severity, d.title, d.recommendation), tags=(d.severity,))
 
-        self._draw_charts(a)
+        self._draw_charts(a, cur)
         self._populate_table()
         return a
 
-    def _draw_charts(self, a: JournalAnalysis) -> None:
+    def _draw_charts(self, a: JournalAnalysis, cur: str = "USD") -> None:
         self.ax_eq.clear()
         self.ax_hr.clear()
-        style_matplotlib_axis(self.fig, self.ax_eq, title="Cumulative Net P&L ($)", ylabel="USD")
+        unit = "$" if cur == "USD" else cur
+        style_matplotlib_axis(self.fig, self.ax_eq, title=f"Cumulative Net P&L ({unit})", ylabel=cur)
         if a.equity_curve:
             ys = [0.0] + [v for _, v in a.equity_curve]
             color = GREEN if ys[-1] >= 0 else RED
@@ -159,7 +175,7 @@ class JournalTab(ttk.Frame):
         else:
             self.ax_eq.text(0.5, 0.5, "No closed trades yet", color=TEXT_MUTED, ha="center", va="center", transform=self.ax_eq.transAxes)
 
-        style_matplotlib_axis(self.fig, self.ax_hr, title="Net P&L by Open Hour (Local)", ylabel="USD")
+        style_matplotlib_axis(self.fig, self.ax_hr, title="Net P&L by Open Hour (Local)", ylabel=cur)
         if a.by_hour:
             hrs = sorted(a.by_hour.keys())
             vals = [a.by_hour[h]["net_pnl"] for h in hrs]

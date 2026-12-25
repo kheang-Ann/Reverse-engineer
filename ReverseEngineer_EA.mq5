@@ -93,6 +93,20 @@ struct PosMeta
 PosMeta posMetas[];
 
 //+------------------------------------------------------------------+
+//| Helper: detect Cent account currency (Exness USC/EUC/GBC/etc.)   |
+//+------------------------------------------------------------------+
+bool IsCentAccountCurrency(string cur)
+{
+   string c = cur;
+   StringToUpper(c);
+   if(c == "USC" || c == "EUC" || c == "GBC" || c == "AUC" ||
+      c == "CAC" || c == "CHC" || c == "NZC" || c == "JPC" ||
+      c == "ZAC" || c == "CNT" || c == "CEN" || StringFind(c, "CENT") >= 0)
+      return true;
+   return false;
+}
+
+//+------------------------------------------------------------------+
 //| Expert initialization                                            |
 //+------------------------------------------------------------------+
 int OnInit()
@@ -105,6 +119,16 @@ int OnInit()
       Print("WARNING: Algo Trading is currently disabled in MetaTrader 5 toolbar / EA properties.");
    if(!AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) || !AccountInfoInteger(ACCOUNT_TRADE_EXPERT))
       Print("WARNING: Automated trading is not enabled on this MT5 account.");
+
+   string acctCur = AccountInfoString(ACCOUNT_CURRENCY);
+   bool isCentAcct = IsCentAccountCurrency(acctCur);
+   long symTradeMode = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE);
+   if(symTradeMode != SYMBOL_TRADE_MODE_FULL)
+      Print("WARNING: Symbol ", _Symbol, " is not full-tradeable (mode=", symTradeMode,
+            "). Attach EA to a tradeable chart (", (isCentAcct ? "e.g. XAUUSDc / EURUSDc" : "e.g. XAUUSDm / XAUUSD"), ").");
+   else if(isCentAcct && StringLen(_Symbol) > 0 && StringSubstr(_Symbol, StringLen(_Symbol) - 1, 1) != "c")
+      Print("NOTE: Cent account (", acctCur, ") detected on chart '", _Symbol,
+            "'. On Exness Standard Cent, pairs normally end with 'c' (e.g. XAUUSDc, EURUSDc, GBPUSDc, USDJPYc).");
 
    ENUM_TIMEFRAMES ltf = Period();
    ENUM_TIMEFRAMES htf = (PeriodSeconds(ltf) <= 900) ? PERIOD_H1 : PERIOD_H4;
@@ -129,6 +153,7 @@ int OnInit()
 
    dayStartBalance = AccountInfoDouble(ACCOUNT_BALANCE);
    Print("ReverseEngineer_EA v2.10 initialized on ", _Symbol,
+         " | Acct=", (isCentAcct ? "CENT (" : "STANDARD ("), acctCur, ")",
          " | Strat=", EnumToString(InpStrategy),
          " | Risk=", DoubleToString(InpRiskPercent, 2), "% | DailyLock=-", DoubleToString(InpDailyMaxLossPct, 1), "%");
    return(INIT_SUCCEEDED);
@@ -172,7 +197,7 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
                  + HistoryDealGetDouble(trans.deal, DEAL_COMMISSION)
                  + HistoryDealGetDouble(trans.deal, DEAL_SWAP);
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-   double beBand = MathMax(2.0, bal * (InpRiskPercent / 100.0) * 0.12);
+   double beBand = MathMax(0.05, bal * (InpRiskPercent / 100.0) * 0.12);
 
    if(netPnl < -beBand)
    {

@@ -20,6 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--demo", action="store_true", help="Run using synthetic multi-regime OHLCV data.")
     parser.add_argument("--csv", type=Path, default=None, help="Explicit path to an OHLCV CSV/TXT file.")
     parser.add_argument("--symbol", type=str, default=MinerConfig.symbol)
+    parser.add_argument("--account-mode", type=str, default="AUTO", help="AUTO, EXNESS_CENT, EXNESS_STD, or USD_RAW")
     parser.add_argument("--timeframe", type=str, default=MinerConfig.timeframe)
     parser.add_argument("--broker-utc-offset", type=int, default=MinerConfig.broker_utc_offset)
     parser.add_argument("--lookforward", type=int, default=MinerConfig.lookforward)
@@ -60,7 +61,7 @@ def run_cli() -> None:
     )
 
     print("1) Loading OHLCV data...")
-    df, desc = load_data(demo=args.demo, symbol=cfg.symbol, timeframe=cfg.timeframe, mt5_bars=cfg.mt5_bars, demo_bars=cfg.demo_bars, demo_seed=cfg.demo_seed, csv_path=args.csv)
+    df, desc = load_data(demo=args.demo, symbol=cfg.symbol, timeframe=cfg.timeframe, mt5_bars=cfg.mt5_bars, demo_bars=cfg.demo_bars, demo_seed=cfg.demo_seed, csv_path=args.csv, account_mode=args.account_mode)
     print(f"   Loaded {len(df):,} bars from {desc}")
 
     print(f"2) Labeling zero-lookahead 1:{cfg.rr_ratio:.1f} R:R outcomes...")

@@ -21,6 +21,7 @@ from trading_system.core.config import (
     TELEMETRY_PATH,
 )
 from trading_system.core.models import JournalAnalysis, TradeTelemetry
+from trading_system.core.symbols import symbols_same_instrument
 from trading_system.journal.analyzer import analyze_journal
 from trading_system.journal.store import load_telemetry
 
@@ -37,14 +38,8 @@ def _symbol_matches_cap(symbol: str, cap_symbols: list[str]) -> bool:
     """Return True if `symbol` belongs to the instrument family that learned the price SL cap."""
     if not symbol or not cap_symbols:
         return True
-    s = "".join(ch for ch in symbol.upper() if ch.isalnum())
     for raw in cap_symbols:
-        c = "".join(ch for ch in raw.upper() if ch.isalnum())
-        if not c:
-            continue
-        if s == c:
-            return True
-        if len(s) >= 6 and len(c) >= 6 and s[:6] == c[:6]:
+        if symbols_same_instrument(symbol, raw):
             return True
     return False
 

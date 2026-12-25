@@ -6,9 +6,9 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
-from trading_system.core.config import DEFAULT_SYMBOLS, TIMEFRAME_NAMES
+from trading_system.core.config import ACCOUNT_MODES, DEFAULT_SYMBOLS, TIMEFRAME_NAMES
 from trading_system.strategies import get_strategy_labels, list_strategies
-from trading_system.ui.theme import BG_CARD, BLUE, BORDER, TEXT_MAIN, configure_tree_tags
+from trading_system.ui.theme import BG_CARD, BLUE, BORDER, TEXT_MAIN, TEXT_MUTED, configure_tree_tags
 
 if TYPE_CHECKING:
     from trading_system.ui.live_trader_app import LiveTraderApp
@@ -70,20 +70,27 @@ class ConsoleTab(ttk.Frame):
 
         r0 = ttk.Frame(ctrl_frame, style="Surface.TFrame")
         r0.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(r0, text="Symbol:", style="Surface.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6), pady=4)
-        ttk.Combobox(r0, textvariable=self.app.symbol_var, values=DEFAULT_SYMBOLS, width=13).grid(row=0, column=1, sticky="w", padx=(0, 12), pady=4)
+        ttk.Label(r0, text="Account:", style="Surface.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6), pady=4)
+        self.account_mode_cb = ttk.Combobox(r0, textvariable=self.app.account_mode_var, values=ACCOUNT_MODES, state="readonly", width=13)
+        self.account_mode_cb.grid(row=0, column=1, sticky="w", padx=(0, 12), pady=4)
+        self.account_mode_cb.bind("<<ComboboxSelected>>", lambda _e: self.app.on_account_mode_changed())
         ttk.Label(r0, text="Timeframe:", style="Surface.TLabel").grid(row=0, column=2, sticky="w", padx=(0, 6), pady=4)
-        ttk.Combobox(r0, textvariable=self.app.timeframe_var, values=TIMEFRAME_NAMES, state="readonly", width=8).grid(row=0, column=3, sticky="w", pady=4)
+        ttk.Combobox(r0, textvariable=self.app.timeframe_var, values=TIMEFRAME_NAMES, state="readonly", width=10).grid(row=0, column=3, sticky="w", pady=4)
 
-        ttk.Label(r0, text="Direction:", style="Surface.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=4)
-        ttk.Combobox(r0, textvariable=self.app.direction_var, values=("BOTH", "LONG_ONLY", "SHORT_ONLY"), state="readonly", width=13).grid(row=1, column=1, sticky="w", padx=(0, 12), pady=4)
-        ttk.Label(r0, text="Sizing:", style="Surface.TLabel").grid(row=1, column=2, sticky="w", padx=(0, 6), pady=4)
-        ttk.Combobox(r0, textvariable=self.app.sizing_mode_var, values=("RISK_PCT", "FIXED_LOT"), state="readonly", width=10).grid(row=1, column=3, sticky="w", pady=4)
+        ttk.Label(r0, text="Symbol:", style="Surface.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=4)
+        self.symbol_cb = ttk.Combobox(r0, textvariable=self.app.symbol_var, values=DEFAULT_SYMBOLS, width=13)
+        self.symbol_cb.grid(row=1, column=1, sticky="w", padx=(0, 12), pady=4)
+        ttk.Label(r0, text="Direction:", style="Surface.TLabel").grid(row=1, column=2, sticky="w", padx=(0, 6), pady=4)
+        ttk.Combobox(r0, textvariable=self.app.direction_var, values=("BOTH", "LONG_ONLY", "SHORT_ONLY"), state="readonly", width=10).grid(row=1, column=3, sticky="w", pady=4)
 
-        ttk.Label(r0, text="Risk % / Trade:", style="Surface.TLabel").grid(row=2, column=0, sticky="w", padx=(0, 6), pady=4)
-        ttk.Entry(r0, textvariable=self.app.risk_pct_var, width=10).grid(row=2, column=1, sticky="w", padx=(0, 12), pady=4)
-        ttk.Label(r0, text="Fixed Lot:", style="Surface.TLabel").grid(row=2, column=2, sticky="w", padx=(0, 6), pady=4)
-        ttk.Entry(r0, textvariable=self.app.lot_size_var, width=10).grid(row=2, column=3, sticky="w", pady=4)
+        ttk.Label(r0, text="Sizing:", style="Surface.TLabel").grid(row=2, column=0, sticky="w", padx=(0, 6), pady=4)
+        ttk.Combobox(r0, textvariable=self.app.sizing_mode_var, values=("RISK_PCT", "FIXED_LOT"), state="readonly", width=13).grid(row=2, column=1, sticky="w", padx=(0, 12), pady=4)
+        ttk.Label(r0, text="Risk % / Trade:", style="Surface.TLabel").grid(row=2, column=2, sticky="w", padx=(0, 6), pady=4)
+        ttk.Entry(r0, textvariable=self.app.risk_pct_var, width=10).grid(row=2, column=3, sticky="w", pady=4)
+
+        ttk.Label(r0, text="Fixed Lot:", style="Surface.TLabel").grid(row=3, column=0, sticky="w", padx=(0, 6), pady=4)
+        ttk.Entry(r0, textvariable=self.app.lot_size_var, width=13).grid(row=3, column=1, sticky="w", padx=(0, 12), pady=4)
+        tk.Label(r0, textvariable=self.app.account_hint_var, bg=BG_CARD, fg=TEXT_MUTED, font=("Consolas", 8), padx=6, pady=2, anchor="w").grid(row=3, column=2, columnspan=2, sticky="ew", pady=4)
 
         ttk.Checkbutton(
             ctrl_frame,

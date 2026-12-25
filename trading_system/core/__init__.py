@@ -1,10 +1,14 @@
 """Core configuration, domain models, and zero-lookahead technical indicators."""
 
 from trading_system.core.config import (
+    ACCOUNT_MODES,
+    CENT_SYMBOLS,
     DEFAULT_SYMBOLS,
+    EXNESS_STD_SYMBOLS,
     JOURNAL_PATH,
     LESSONS_PATH,
     PROJECT_ROOT,
+    RAW_USD_SYMBOLS,
     SETTINGS_PATH,
     TELEMETRY_PATH,
     TIMEFRAME_NAMES,
@@ -20,6 +24,20 @@ from trading_system.core.models import (
     StrategyConfig,
     TradeTelemetry,
 )
+from trading_system.core.symbols import (
+    adapt_symbol_for_mode,
+    cent_to_major_amount,
+    discover_broker_symbols,
+    extract_base_symbol,
+    format_money,
+    is_cent_account,
+    is_cent_currency,
+    is_cent_symbol,
+    is_index_symbol,
+    resolve_mt5_symbol,
+    symbols_for_mode,
+    symbols_same_instrument,
+)
 
 __all__ = [
     "PROJECT_ROOT",
@@ -28,6 +46,10 @@ __all__ = [
     "LESSONS_PATH",
     "SETTINGS_PATH",
     "TIMEFRAME_NAMES",
+    "ACCOUNT_MODES",
+    "CENT_SYMBOLS",
+    "EXNESS_STD_SYMBOLS",
+    "RAW_USD_SYMBOLS",
     "DEFAULT_SYMBOLS",
     "MinerConfig",
     "StrategyConfig",
@@ -38,4 +60,16 @@ __all__ = [
     "DiagnosticItem",
     "JournalAnalysis",
     "TradeTelemetry",
+    "adapt_symbol_for_mode",
+    "cent_to_major_amount",
+    "discover_broker_symbols",
+    "extract_base_symbol",
+    "format_money",
+    "is_cent_account",
+    "is_cent_currency",
+    "is_cent_symbol",
+    "is_index_symbol",
+    "resolve_mt5_symbol",
+    "symbols_for_mode",
+    "symbols_same_instrument",
 ]

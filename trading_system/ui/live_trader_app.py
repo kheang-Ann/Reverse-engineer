@@ -25,6 +25,15 @@ from trading_system.core.config import (
     save_json_settings,
 )
 from trading_system.core.models import StrategyConfig
+from trading_system.core.symbols import (
+    adapt_symbol_for_mode,
+    cent_to_major_amount,
+    extract_base_symbol,
+    format_money,
+    is_cent_account,
+    is_index_symbol,
+    symbols_for_mode,
+)
 from trading_system.execution import MT5Broker, PaperBroker, RiskManager
 from trading_system.journal import AdaptiveLearner, ensure_journal_file
 from trading_system.strategies import (
@@ -63,10 +72,7 @@ from trading_system.ui.theme import (
 
 
 def _fmt_money(amount: float, currency: str = "USD", signed: bool = False) -> str:
-    cur = (currency or "USD").upper()
-    num = f"{amount:+,.2f}" if signed else f"{amount:,.2f}"
-    sym = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥"}.get(cur)
-    return f"{sym}{num}" if sym else f"{num} {cur}"
+    return format_money(amount, currency=currency, signed=signed)
 
 
 class LiveTraderApp:
@@ -93,6 +99,8 @@ class LiveTraderApp:
         self.last_account_snapshot: Optional[dict[str, Any]] = None
         self.last_real_balance: Optional[float] = None
         self.account_currency: str = "USD"
+        self.is_cent_account: bool = False
+        self.broker_symbols: tuple[str, ...] = ()
         self.worker_thread: Optional[threading.Thread] = None
         self.close_all_event = threading.Event()
         self.last_bar_time: Optional[int] = None
@@ -100,13 +108,16 @@ class LiveTraderApp:
         self._init_variables()
         self._load_saved_settings()
         self._build_ui()
+        self.on_account_mode_changed(log_change=False, adapt_symbol=False)
         self.on_style_selected(log_change=False)
         self.refresh_journal_and_learning()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(150, lambda: self.refresh_account_balance(silent=True))
 
     def _init_variables(self) -> None:
-        self.symbol_var = tk.StringVar(value="XAUUSDm")
+        self.account_mode_var = tk.StringVar(value="AUTO")
+        self.account_hint_var = tk.StringVar(value="Auto: Cent (-c) & USD (-m/Raw)")
+        self.symbol_var = tk.StringVar(value="XAUUSDc")
         self.style_var = tk.StringVar(value="SCALPING")
         self.timeframe_var = tk.StringVar(value="M5")
         self.direction_var = tk.StringVar(value="BOTH")
@@ -172,7 +183,8 @@ class LiveTraderApp:
 
     def _settings_map(self) -> dict[str, tk.Variable]:
         return {
-            "symbol": self.symbol_var, "style": self.style_var, "timeframe": self.timeframe_var,
+            "account_mode": self.account_mode_var, "symbol": self.symbol_var, "style": self.style_var,
+            "timeframe": self.timeframe_var,
             "direction": self.direction_var, "sizing_mode": self.sizing_mode_var, "risk_pct": self.risk_pct_var,
             "lot_size": self.lot_size_var, "dry_run": self.dry_run_var, "sl_mode": self.sl_mode_var,
             "sl_points": self.sl_points_var, "swing_lookback": self.swing_lookback_var, "atr_buffer": self.atr_buffer_var,
@@ -282,10 +294,102 @@ class LiveTraderApp:
         self._safe_ui(lambda: (self.status_var.set(text), self.status_lbl.configure(bg=color)))
 
     def _apply_account_snapshot(self, snap: dict[str, Any]) -> None:
+        prev_login = self.last_account_snapshot.get("login") if self.last_account_snapshot else None
+        prev_cur = self.account_currency
         self.last_account_snapshot = dict(snap)
         self.last_real_balance = float(snap["balance"])
         self.account_currency = str(snap.get("currency", "USD") or "USD")
-        self.paper_broker.sync_real_balance(self.last_real_balance)
+        self.is_cent_account = bool(
+            snap.get(
+                "is_cent",
+                is_cent_account(currency=self.account_currency, server=str(snap.get("server", "") or "")),
+            )
+        )
+        if "available_symbols" in snap:
+            self.broker_symbols = tuple(str(s) for s in (snap.get("available_symbols") or ()) if str(s).strip())
+        elif prev_login != snap.get("login") or prev_cur != self.account_currency:
+            self.broker_symbols = ()
+        self.paper_broker.sync_real_balance(self.last_real_balance, currency=self.account_currency)
+
+    def _update_account_hint(self) -> None:
+        mode = (self.account_mode_var.get() or "AUTO").upper()
+        if mode == "EXNESS_CENT":
+            self.account_hint_var.set("Exness Cent (USC · -c suffix)")
+        elif mode == "EXNESS_STD":
+            self.account_hint_var.set("Exness Standard (USD · -m suffix)")
+        elif mode == "USD_RAW":
+            self.account_hint_var.set("USD Pro / Raw / Zero (no suffix)")
+        elif self.last_account_snapshot is not None:
+            if self.is_cent_account:
+                self.account_hint_var.set(f"Auto: Cent ({self.account_currency} · -c)")
+            else:
+                has_m = any(extract_base_symbol(s)[1] == "m" for s in self.broker_symbols)
+                tag = "-m" if has_m else "Raw"
+                self.account_hint_var.set(f"Auto: {self.account_currency} ({tag})")
+        else:
+            self.account_hint_var.set("Auto: Cent (-c) & USD (-m/Raw)")
+
+    def _pick_matching_broker_symbol(self, current_symbol: str, candidates: tuple[str, ...]) -> Optional[str]:
+        cur_base, _ = extract_base_symbol(current_symbol)
+        if not cur_base:
+            return None
+        for cand in candidates:
+            cand_base, _ = extract_base_symbol(cand)
+            if cand_base == cur_base:
+                return cand
+        return None
+
+    def on_account_mode_changed(self, log_change: bool = True, adapt_symbol: bool = True) -> None:
+        mode = (self.account_mode_var.get() or "AUTO").upper()
+        connected_cent = self.is_cent_account if self.last_account_snapshot is not None else None
+        syms = symbols_for_mode(
+            mode,
+            is_cent=connected_cent,
+            broker_symbols=self.broker_symbols if mode == "AUTO" else None,
+        )
+        if hasattr(self, "console_tab") and hasattr(self.console_tab, "symbol_cb"):
+            self.console_tab.symbol_cb.configure(values=syms)
+
+        self._update_account_hint()
+
+        if not adapt_symbol:
+            return
+
+        cur_sym = self.symbol_var.get().strip()
+        if not cur_sym:
+            if syms:
+                self.symbol_var.set(syms[0])
+            return
+
+        want_cent = (mode == "EXNESS_CENT") or (mode == "AUTO" and connected_cent is True)
+        if want_cent and is_index_symbol(cur_sym):
+            fallback = syms[0] if syms else "XAUUSDc"
+            self.symbol_var.set(fallback)
+            if log_change:
+                self.log(
+                    f"'{cur_sym}' is an index (unavailable on Exness Standard Cent) — switched symbol to '{fallback}'.",
+                    "WARN",
+                )
+            return
+
+        if mode == "AUTO" and connected_cent is None:
+            return
+
+        matched = self._pick_matching_broker_symbol(cur_sym, syms)
+        if matched:
+            new_sym = matched
+        else:
+            new_sym = adapt_symbol_for_mode(cur_sym, mode, is_cent=connected_cent)
+
+        if new_sym and new_sym != cur_sym:
+            self.symbol_var.set(new_sym)
+            if log_change:
+                self.log(f"Account mode [{mode}]: adapted symbol '{cur_sym}' -> '{new_sym}'.", "INFO")
+
+    def _sync_ui_for_connected_account(self, log_adaptation: bool = True) -> None:
+        self._render_idle_account_snapshot()
+        mode = (self.account_mode_var.get() or "AUTO").upper()
+        self.on_account_mode_changed(log_change=log_adaptation, adapt_symbol=(mode == "AUTO"))
 
     def _format_balance_subtitle(self, dry_run: bool, snap: Optional[dict[str, Any]]) -> str:
         if snap is None:
@@ -293,13 +397,21 @@ class LiveTraderApp:
         acct_type = snap.get("account_type", "MT5")
         login = snap.get("login", 0)
         acct_tag = f"MT5 {acct_type} #{login}" if login else f"MT5 {acct_type}"
+        cur = self.account_currency
+        is_cent = bool(snap.get("is_cent", self.is_cent_account))
+        major_note = ""
+        if is_cent:
+            major = cent_to_major_amount(float(snap["balance"]), cur)
+            if major is not None:
+                major_note = f"Cent ≈ {_fmt_money(major[0], major[1])}"
+            else:
+                major_note = "Cent"
         if dry_run:
             sim_pnl = self.paper_broker.realized_pnl
             if abs(sim_pnl) >= 0.005:
-                cur = self.account_currency
                 return f"Real {_fmt_money(snap['balance'], cur)} | Sim {_fmt_money(sim_pnl, cur, signed=True)}"
-            return f"{acct_tag} (Paper)"
-        return f"Live {acct_tag}"
+            return f"{acct_tag} (Paper · {major_note})" if major_note else f"{acct_tag} (Paper)"
+        return f"Live {acct_tag} ({major_note})" if major_note else f"Live {acct_tag}"
 
     def _render_idle_account_snapshot(self) -> None:
         snap = self.last_account_snapshot
@@ -319,6 +431,8 @@ class LiveTraderApp:
         self.equity_var.set(_fmt_money(eq, cur))
         self.eq_val_lbl.configure(fg=GREEN if fp >= 0 else RED)
         self.floating_sub_var.set(f"Float: {_fmt_money(fp, cur, signed=True)}")
+        if self.risk_mgr.daily_trades_count == 0:
+            self.daily_pnl_var.set(f"{_fmt_money(0.0, cur)} (0.00%)")
 
     def on_dry_run_toggled(self) -> None:
         if not self.running:
@@ -336,14 +450,19 @@ class LiveTraderApp:
                 self._syncing_account = False
                 return
             try:
-                snap = MT5Broker.fetch_account_snapshot()
+                mode = (self.account_mode_var.get() or "AUTO").upper()
+                snap = MT5Broker.fetch_account_snapshot(include_symbols=True, account_mode=mode)
                 if snap is not None:
                     self._apply_account_snapshot(snap)
-                    self._safe_ui(self._render_idle_account_snapshot)
+                    self._safe_ui(lambda: self._sync_ui_for_connected_account(log_adaptation=True))
                     cur = self.account_currency
                     acct_tag = f"{snap.get('account_type', 'MT5')} #{snap.get('login', 0)}" if snap.get("login") else "MT5"
+                    cent_note = ""
+                    if self.is_cent_account:
+                        major = cent_to_major_amount(float(snap["balance"]), cur)
+                        cent_note = f" [Exness Cent ≈ {_fmt_money(major[0], major[1])}]" if major else " [Cent Account]"
                     self.log(
-                        f"Synced real {acct_tag} balance: {_fmt_money(snap['balance'], cur)} "
+                        f"Synced real {acct_tag} balance: {_fmt_money(snap['balance'], cur)}{cent_note} "
                         f"(Equity: {_fmt_money(snap['equity'], cur)}).",
                         "INFO",
                     )
@@ -408,6 +527,7 @@ class LiveTraderApp:
 
     def parse_settings(self) -> dict[str, Any]:
         return {
+            "account_mode": (self.account_mode_var.get() or "AUTO").strip().upper(),
             "symbol": self.symbol_var.get().strip(),
             "style": self.style_var.get(),
             "timeframe": self.timeframe_var.get(),
@@ -548,19 +668,44 @@ class LiveTraderApp:
                 self.mt5_broker.connect()
                 if not params["dry_run"]:
                     self.mt5_broker.check_live_permissions(self.log)
-                symbol = self.mt5_broker.resolve_symbol(params["symbol"])
-                tf = self.mt5_broker.resolve_timeframe(params["timeframe"])
-                htf, htf_name = self.mt5_broker.resolve_htf(params["timeframe"])
-                init_snap = self.mt5_broker.get_account_snapshot()
+                init_snap = self.mt5_broker.get_account_snapshot(
+                    include_symbols=True,
+                    account_mode=params["account_mode"],
+                )
                 if init_snap is not None:
                     self._apply_account_snapshot(init_snap)
+                    self._safe_ui(lambda: self._sync_ui_for_connected_account(log_adaptation=False))
+                symbol = self.mt5_broker.resolve_symbol(
+                    params["symbol"],
+                    account_mode=params["account_mode"],
+                    require_tradeable=not params["dry_run"],
+                )
+                if symbol != params["symbol"]:
+                    acct_kind = f"Cent ({self.account_currency})" if self.is_cent_account else self.account_currency
+                    self.log(f"Auto-resolved symbol '{params['symbol']}' -> '{symbol}' for {acct_kind} account.", "SIGNAL")
+                    self._safe_ui(lambda s=symbol: self.symbol_var.set(s))
+                tf = self.mt5_broker.resolve_timeframe(params["timeframe"])
+                htf, htf_name = self.mt5_broker.resolve_htf(params["timeframe"])
+                init_sym_info = self.mt5_broker.mt5.symbol_info(symbol)
+                spec_tag = ""
+                if init_sym_info is not None:
+                    spec_tag = (
+                        f" | Digits={getattr(init_sym_info, 'digits', '?')} "
+                        f"MinLot={getattr(init_sym_info, 'volume_min', '?')} "
+                        f"Spread={getattr(init_sym_info, 'spread', '?')}pts"
+                    )
+                if init_snap is not None:
+                    cent_note = ""
+                    if self.is_cent_account:
+                        major = cent_to_major_amount(float(init_snap["balance"]), self.account_currency)
+                        cent_note = f" (~{_fmt_money(major[0], major[1])})" if major else " (Cent)"
                     self.log(
-                        f"Connected to MT5 | {symbol} | LTF={params['timeframe']} | HTF={htf_name} | "
-                        f"Balance={_fmt_money(init_snap['balance'], self.account_currency)}",
+                        f"Connected to MT5 | {symbol}{spec_tag} | LTF={params['timeframe']} | HTF={htf_name} | "
+                        f"Balance={_fmt_money(init_snap['balance'], self.account_currency)}{cent_note}",
                         "ORDER",
                     )
                 else:
-                    self.log(f"Connected to MT5 | {symbol} | LTF={params['timeframe']} | HTF={htf_name}", "ORDER")
+                    self.log(f"Connected to MT5 | {symbol}{spec_tag} | LTF={params['timeframe']} | HTF={htf_name}", "ORDER")
 
                 while self.running:
                     mt5 = self.mt5_broker.mt5
@@ -601,7 +746,7 @@ class LiveTraderApp:
                             bid=tick.bid, ask=tick.ask, digits=sym_info.digits,
                             tick_value=sym_info.trade_tick_value or 1.0,
                             tick_size=sym_info.trade_tick_size or sym_info.point,
-                            params=params, on_log=self.log,
+                            params=params, on_log=self.log, currency=self.account_currency,
                         )
                         for e in evts:
                             self.risk_mgr.on_trade_closed(e["outcome"], params["cooldown_bars"], params["loss_cooldown_bars"])
@@ -753,7 +898,7 @@ class LiveTraderApp:
             if actual_risk_pct > max_safe_pct:
                 self.log(
                     f"Blocked LIVE {sig.signal}: broker min-lot {lots} forces {actual_risk_pct:.2f}% risk "
-                    f"(${est_risk_usd:.2f}) > safety cap {max_safe_pct:.2f}%.",
+                    f"({_fmt_money(est_risk_usd, self.account_currency)}) > safety cap {max_safe_pct:.2f}%.",
                     "ERROR",
                 )
                 return
@@ -782,6 +927,8 @@ class LiveTraderApp:
         self.equity_var.set(_fmt_money(eq, cur))
         self.eq_val_lbl.configure(fg=GREEN if fp >= 0 else RED)
         self.floating_sub_var.set(f"Float: {_fmt_money(fp, cur, signed=True)}")
+        if self.risk_mgr.daily_trades_count == 0:
+            self.daily_pnl_var.set(f"{_fmt_money(0.0, cur)} (0.00%)")
         self.daily_pnl_var.set(f"{_fmt_money(dp, cur, signed=True)} ({dpct:+.2f}%)")
         self.day_val_lbl.configure(fg=RED if (self.risk_mgr.daily_locked or dp < 0) else GREEN)
         st = "LOCKED" if self.risk_mgr.daily_locked else ("CD" if self.risk_mgr.cooldown_remaining > 0 else "ACTIVE")
@@ -792,6 +939,7 @@ class LiveTraderApp:
 
     def _update_positions_table(self, live_positions, sym_info, dry_run: bool) -> None:
         d = sym_info.digits
+        cur = self.account_currency
         rows = []
         if dry_run:
             for p in self.paper_broker.positions:
@@ -800,7 +948,7 @@ class LiveTraderApp:
                 rows.append((
                     p["ticket"], "PAPER", p["symbol"], p["direction"], f"{p['lots']:.2f}",
                     f"{p['entry']:.{d}f}", f"{p['sl']:.{d}f}", f"{p['tp']:.{d}f}",
-                    f"${pnl:+.2f}", f"{p['mfe_r']:.2f}R / {p['mae_r']:.2f}R", st, p["context"],
+                    _fmt_money(pnl, cur, signed=True), f"{p['mfe_r']:.2f}R / {p['mae_r']:.2f}R", st, p["context"],
                     "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "OPEN"),
                 ))
         else:
@@ -811,7 +959,7 @@ class LiveTraderApp:
                 rows.append((
                     p.ticket, "LIVE", p.symbol, "LONG" if p.type == 0 else "SHORT", f"{p.volume:.2f}",
                     f"{p.price_open:.{d}f}", f"{p.sl:.{d}f}", f"{p.tp:.{d}f}",
-                    f"${pnl:+.2f}", f"{meta.get('mfe_r',0.0):.2f}R / {meta.get('mae_r',0.0):.2f}R", st,
+                    _fmt_money(pnl, cur, signed=True), f"{meta.get('mfe_r',0.0):.2f}R / {meta.get('mae_r',0.0):.2f}R", st,
                     meta.get("context", p.comment or ""),
                     "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "OPEN"),
                 ))

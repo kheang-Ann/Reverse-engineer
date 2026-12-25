@@ -16,7 +16,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 import pandas as pd
 
-from trading_system.core.config import PROJECT_ROOT, MinerConfig
+from trading_system.core.config import DEFAULT_SYMBOLS, PROJECT_ROOT, MinerConfig
 from trading_system.data.loader import load_data
 from trading_system.mining import (
     DiscoveredRule,
@@ -123,7 +123,7 @@ class StrategyMinerApp:
         ttk.Button(ctrl, text="Browse...", command=self._browse_csv).grid(row=0, column=8, sticky="w", padx=(6, 0), pady=4)
 
         row1 = [
-            ("MT5 Symbol:", ttk.Entry(ctrl, textvariable=self.symbol_var, width=11)),
+            ("MT5 Symbol:", ttk.Combobox(ctrl, textvariable=self.symbol_var, values=DEFAULT_SYMBOLS, width=12)),
             ("Timeframe:", ttk.Combobox(ctrl, textvariable=self.timeframe_var, values=("M1", "M5", "M15", "M30", "H1"), state="readonly", width=7)),
             ("UTC Offset:", ttk.Entry(ctrl, textvariable=self.utc_offset_var, width=6)),
             ("R:R Ratio:", ttk.Entry(ctrl, textvariable=self.rr_ratio_var, width=6)),

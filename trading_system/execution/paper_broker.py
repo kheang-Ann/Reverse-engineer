@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from trading_system.core.models import SignalResult, TradeTelemetry
+from trading_system.core.symbols import format_money
 from trading_system.journal.store import append_journal_row, append_telemetry, classify_outcome
 
 
 class PaperBroker:
     """Simulates live order execution, tick-by-tick BE/Trail/SL/TP/Time-Stop, and telemetry."""
 
-    def __init__(self, initial_balance: float = 10_000.0) -> None:
+    def __init__(self, initial_balance: float = 10_000.0, currency: str = "USD") -> None:
         self._base_balance = float(initial_balance)
+        self.currency = str(currency or "USD").upper()
         self.realized_pnl = 0.0
         self.synced_from_mt5 = False
         self.positions: list[dict[str, Any]] = []
@@ -27,9 +29,11 @@ class PaperBroker:
     def balance(self, value: float) -> None:
         self._base_balance = float(value) - self.realized_pnl
 
-    def sync_real_balance(self, real_balance: float) -> None:
-        """Anchor paper simulator base balance to the real MT5 account balance."""
+    def sync_real_balance(self, real_balance: float, currency: Optional[str] = None) -> None:
+        """Anchor paper simulator base balance (and optional currency) to the real MT5 account."""
         self._base_balance = float(real_balance)
+        if currency:
+            self.currency = str(currency).upper()
         self.synced_from_mt5 = True
 
     @property
@@ -125,6 +129,7 @@ class PaperBroker:
         tick_size: float,
         params: dict[str, Any],
         on_log: Callable[[str, str], None],
+        currency: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Process live tick across open paper positions. Returns list of closed summaries."""
         spread_price = max(0.0, ask - bid)
@@ -236,8 +241,9 @@ class PaperBroker:
                     mistake_tags=mistake_tags,
                 ))
 
+                cur = currency or self.currency
                 on_log(
-                    f"[PAPER CLOSE] #{p['ticket']} {outcome} ({exit_reason}) ${final_pnl:+.2f} ({final_r:+.2f}R | MFE {p['mfe_r']:.2f}R)",
+                    f"[PAPER CLOSE] #{p['ticket']} {outcome} ({exit_reason}) {format_money(final_pnl, cur, signed=True)} ({final_r:+.2f}R | MFE {p['mfe_r']:.2f}R)",
                     "ORDER" if final_pnl >= 0 else "WARN",
                 )
                 closed_events.append({"ticket": p["ticket"], "outcome": outcome, "pnl": final_pnl})

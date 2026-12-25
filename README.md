@@ -109,7 +109,7 @@ D:\Reverse engineer\
 3. **Prepare MetaTrader 5 Terminal (for live/paper execution):**
    - Open MetaTrader 5 and log into a **Demo** or Live account.
    - Enable **Algo Trading** on the MT5 toolbar (`Tools -> Options -> Expert Advisors -> Allow algorithmic trading`).
-   - Add your target symbol (e.g., `XAUUSDm`, `XAUUSD`, `USTEC`) to **Market Watch**.
+   - Add your target symbol (e.g., `XAUUSDc`, `EURUSDc` on **Exness Standard Cent**; `XAUUSDm`, `EURUSDm`, `USTECm` on **Exness Standard USD**; `XAUUSD`, `EURUSD`, `USTEC` on **Pro/Raw/Zero**) to **Market Watch**. The app's `AUTO` account mode also auto-detects Cent (`USC`) vs USD accounts and resolves the matching tradeable symbol automatically.
 
 ---
 
@@ -155,7 +155,8 @@ python main.py --csv "D:\data\XAUUSD_M5.csv" --rr-ratio 2.0 --be-trigger-r 1.15 
 |---|---:|---|
 | `--demo` | `False` | Run using synthetic multi-regime OHLCV data |
 | `--csv PATH` | `None` | Explicit path to an OHLCV CSV/TXT file |
-| `--symbol SYM` | `XAUUSD` | MT5 symbol (auto-matches suffixes like `XAUUSDm`) |
+| `--symbol SYM` | `XAUUSD` | MT5 symbol (auto-resolves Cent `-c`, Standard `-m`, and raw/unsuffixed symbols) |
+| `--account-mode MODE` | `AUTO` | `AUTO`, `EXNESS_CENT`, `EXNESS_STD`, or `USD_RAW` |
 | `--timeframe TF` | `M5` | `M1`, `M5`, `M15`, `M30`, `H1`, `H4` |
 | `--broker-utc-offset N` | `0` | Broker server offset from UTC in hours (Exness=`0`, IC/FTMO=`2`/`3`) |
 | `--rr-ratio R` | `2.0` | Target Reward-to-Risk ratio |
@@ -318,14 +319,23 @@ python main.py --csv "D:\data\XAUUSD_M5.csv" --rr-ratio 2.0 --be-trigger-r 1.15 
 
 ### 6.1 Broker, Symbol & Execution Engine Settings
 
+#### Exness Cent (`USC` / `-c`) & USD (`USD` / `-m` / Raw) Dual-Account Support
+The **Trading Console** includes an **`Account`** selector (`AUTO`, `EXNESS_CENT`, `EXNESS_STD`, `USD_RAW`):
+- **`AUTO` (Recommended):** Automatically detects whether your connected MT5 terminal is an **Exness Standard Cent** account (`USC` / `EUC` / `GBC`, `-c` suffix) or a **USD** account (`-m` suffix on Exness Standard, no suffix on Exness Pro/Raw/Zero & other brokers), refreshes the Symbol dropdown with tradeable broker pairs, auto-adapts symbols (`XAUUSDm` ↔ `XAUUSDc` ↔ `XAUUSD`), and formats balances/P&L in `USC` (with `≈ $USD` equivalent) or `$`.
+- **`EXNESS_CENT`:** Forces Exness Standard Cent pairs (`XAUUSDc`, `EURUSDc`, `GBPUSDc`, `USDJPYc`, `XAGUSDc`, `AUDUSDc`, `USDCADc`, `GBPJPYc`). *Note: Stock indices (`USTEC`, `US30`) are not offered on Exness Standard Cent accounts — use a USD account for indices.*
+- **`EXNESS_STD`:** Forces Exness Standard USD pairs (`XAUUSDm`, `EURUSDm`, `GBPUSDm`, `USDJPYm`, `USTECm`, `US30m`).
+- **`USD_RAW`:** Forces unsuffixed USD pairs (`XAUUSD`, `EURUSD`, `GBPUSD`, `USDJPY`, `USTEC`, `US30`) for Exness Pro/Raw/Zero and other brokers.
+- **Lot Sizing on Cent vs USD:** `RISK_PCT` reads `ACCOUNT_BALANCE` and `SYMBOL_TRADE_TICK_VALUE_LOSS` directly in the account's native currency (`USC` on Cent, `USD` on USD), so percentage risk sizing is mathematically exact on both account types (1 cent lot = 0.01 standard lot).
+
 #### Symbol-Specific Adjustments
 | Symbol Family | Typical Precision | Live `Max Spread (pts)` | Backtester `Spread` (price units) | `Auto-UTC` / Manual Fallback | Best Strategies |
 |---|---:|---:|---:|---|---|
-| **Gold (`XAUUSDm`, 3-digit Exness)** | `0.001` (`3` digits) | `300 – 350` (`250` for `MICRO_SCALP`) | `0.20 – 0.30` | **ON** (detects `0`) | `SWING`, `BREAKOUT`, `SCALPING`, `AUTO_REGIME` |
-| **Gold (`XAUUSD`, 2-digit IC/FTMO)** | `0.01` (`2` digits) | `30 – 40` (`25` for `MICRO_SCALP`) | `0.25 – 0.35` | **ON** (detects `+2` / `+3`) | `SWING`, `BREAKOUT`, `SCALPING`, `AUTO_REGIME` |
-| **Nasdaq / Dow (`USTEC`, `US30`)** | `0.01` / `0.1` | `250 – 400` *(check broker)* | `1.50 – 2.50` | **ON** | `BREAKOUT`, `SWING` *(focus NY `13:15–17:00 UTC`)* |
-| **Forex Majors (`EURUSD`, `GBPUSD`)** | `0.00001` (`5` digits) | `20 – 35` (`15` for `MICRO_SCALP`) | `0.00015` | **ON** | `SCALPING`, `MICRO_SCALP`, `SWING`, `MEAN_REVERSION` |
-| **JPY Pairs (`USDJPY`)** | `0.001` (`3` digits) | `25 – 40` (`20` for `MICRO_SCALP`) | `0.020` | **ON** | `SWING`, `SCALPING`, `BREAKOUT` |
+| **Gold Cent (`XAUUSDc`, Exness Cent)** | `0.001` (`3` dig) or `0.01` (`2` dig) | `300 – 400` *(3-dig)* / `30 – 45` *(2-dig)* | `0.25 – 0.35` | **ON** (detects `0`) | `SWING`, `BREAKOUT`, `SCALPING`, `AUTO_REGIME` |
+| **Gold Standard (`XAUUSDm`, 3-dig Exness USD)** | `0.001` (`3` digits) | `300 – 350` (`250` for `MICRO_SCALP`) | `0.20 – 0.30` | **ON** (detects `0`) | `SWING`, `BREAKOUT`, `SCALPING`, `AUTO_REGIME` |
+| **Gold Raw (`XAUUSD`, 2-dig Pro/IC/FTMO)** | `0.01` (`2` digits) | `30 – 40` (`25` for `MICRO_SCALP`) | `0.25 – 0.35` | **ON** (detects `0` / `+2` / `+3`) | `SWING`, `BREAKOUT`, `SCALPING`, `AUTO_REGIME` |
+| **Forex Majors (`EURUSDc`/`m`, `GBPUSDc`/`m`)** | `0.00001` (`5` digits) | `20 – 35` (`15` for `MICRO_SCALP`) | `0.00015` | **ON** | `SCALPING`, `MICRO_SCALP`, `SWING`, `MEAN_REVERSION` |
+| **JPY Pairs (`USDJPYc`/`m`, `GBPJPYc`/`m`)** | `0.001` (`3` digits) | `25 – 40` (`20` for `MICRO_SCALP`) | `0.020` | **ON** | `SWING`, `SCALPING`, `BREAKOUT` |
+| **Nasdaq / Dow (`USTECm`/`USTEC`, `US30m`/`US30` — USD only)** | `0.01` / `0.1` | `250 – 400` *(check broker)* | `1.50 – 2.50` | **ON** | `BREAKOUT`, `SWING` *(focus NY `13:15–17:00 UTC`)* |
 
 > **Rule of Thumb for `Max Spread (pts)`:** Watch the live `Spread: XX pts` KPI card on the Trading Console during normal London/NY trading and set `Max Spread (pts)` to **~1.5× normal spread**. This blocks sudden news/rollover spread spikes without choking normal fills.
 

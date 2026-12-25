@@ -13,6 +13,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 from trading_system.core.models import BacktestResult
+from trading_system.core.symbols import format_money
 from trading_system.data.loader import load_data
 from trading_system.execution.backtester import run_all_strategies_benchmark
 from trading_system.strategies import list_strategies
@@ -120,6 +121,7 @@ class BacktesterTab(ttk.Frame):
         tf = self.tf_var.get()
         sym = self.app.symbol_var.get().strip() or "XAUUSD"
         direction = self.app.direction_var.get()
+        account_mode = (self.app.account_mode_var.get() or "AUTO").strip().upper()
 
         if src == "csv" and (self.csv_path is None or not self.csv_path.exists()):
             messagebox.showerror("CSV Required", "Click 'CSV...' to select an OHLCV file first.")
@@ -135,7 +137,7 @@ class BacktesterTab(ttk.Frame):
                     demo=(src == "demo"), symbol=sym, timeframe=tf,
                     mt5_bars=n_bars, demo_bars=n_bars,
                     csv_path=self.csv_path if src == "csv" else None,
-                    source=src,
+                    source=src, account_mode=account_mode,
                 )
                 results = run_all_strategies_benchmark(
                     df, initial_balance=init_bal, risk_percent=risk_pct,
@@ -155,6 +157,7 @@ class BacktesterTab(ttk.Frame):
         self.results = results
         for item in self.tree.get_children():
             self.tree.delete(item)
+        cur = getattr(self.app, "account_currency", "USD") or "USD"
         for idx, r in enumerate(results):
             tag = "WIN" if r.net_return_pct > 0 else ("LOSS" if r.net_return_pct < 0 else "odd")
             self.tree.insert(
@@ -162,7 +165,7 @@ class BacktesterTab(ttk.Frame):
                 values=(
                     r.strategy, r.total_trades, r.wins, r.be_trades, r.losses,
                     f"{r.win_rate:.1f}%", f"{r.profit_factor:.2f}", f"{r.net_return_pct:+.2f}%",
-                    f"${r.net_pnl_usd:+,.2f}", f"{r.max_drawdown_pct:.2f}%",
+                    format_money(r.net_pnl_usd, cur, signed=True), f"{r.max_drawdown_pct:.2f}%",
                     f"{r.expectancy_r:+.3f}R", f"{r.avg_mfe_r:.2f} / {r.avg_mae_r:.2f}",
                 ),
                 tags=(tag,),
@@ -174,7 +177,9 @@ class BacktesterTab(ttk.Frame):
 
     def _draw_chart(self) -> None:
         self.ax.clear()
-        style_matplotlib_axis(self.fig, self.ax, title="Strategy Equity Comparison ($)", ylabel="Account Balance ($)", xlabel="Trade #")
+        cur = getattr(self.app, "account_currency", "USD") or "USD"
+        unit = "$" if cur == "USD" else cur
+        style_matplotlib_axis(self.fig, self.ax, title=f"Strategy Equity Comparison ({unit})", ylabel=f"Account Balance ({unit})", xlabel="Trade #")
         if not self.results:
             self.canvas.draw_idle()
             return

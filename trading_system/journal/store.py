@@ -91,9 +91,10 @@ def classify_outcome(
     be_abs_threshold: float = 2.0,
 ) -> str:
     """Classify a closed trade honestly into WIN, BE, or LOSS."""
-    be_band = be_abs_threshold
     if risk_usd is not None and risk_usd > 0:
-        be_band = max(be_abs_threshold, 0.12 * risk_usd)
+        be_band = max(0.05, 0.12 * risk_usd)
+    else:
+        be_band = be_abs_threshold
     if abs(net_profit) <= be_band:
         return "BE"
     return "WIN" if net_profit > 0 else "LOSS"

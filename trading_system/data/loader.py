@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from trading_system.core.config import PROJECT_ROOT
+from trading_system.core.symbols import resolve_mt5_symbol
 
 
 REQUIRED_COLS = ("open", "high", "low", "close", "volume")
@@ -108,7 +109,12 @@ def find_local_data_file(search_dir: Optional[Path] = None) -> Optional[Path]:
     return candidates[0] if candidates else None
 
 
-def load_from_mt5(symbol: str, n_bars: int = 10_000, timeframe: str = "M5") -> pd.DataFrame:
+def _load_from_mt5_with_symbol(
+    symbol: str,
+    n_bars: int = 10_000,
+    timeframe: str = "M5",
+    account_mode: str = "AUTO",
+) -> tuple[pd.DataFrame, str]:
     try:
         import MetaTrader5 as mt5  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -133,15 +139,12 @@ def load_from_mt5(symbol: str, n_bars: int = 10_000, timeframe: str = "M5") -> p
     mt5_tf = tf_map.get(timeframe.upper(), mt5.TIMEFRAME_M5)
 
     try:
-        resolved = symbol
-        if mt5.symbol_info(resolved) is None:
-            matches = mt5.symbols_get(group=f"*{symbol}*")
-            if matches:
-                resolved = matches[0].name
-            else:
-                raise RuntimeError(f"Symbol '{symbol}' not found on MT5 broker.")
-        if not mt5.symbol_select(resolved, True):
-            raise RuntimeError(f"Failed to select '{resolved}' in Market Watch: {mt5.last_error()}")
+        resolved, _meta = resolve_mt5_symbol(
+            mt5,
+            symbol,
+            account_mode=account_mode,
+            require_tradeable=False,
+        )
 
         rates = None
         last_err = None
@@ -155,9 +158,24 @@ def load_from_mt5(symbol: str, n_bars: int = 10_000, timeframe: str = "M5") -> p
 
         if rates is None or len(rates) == 0:
             raise RuntimeError(f"No MT5 {timeframe} rates returned for '{resolved}' ({last_err}).")
-        return _normalize_mt5_columns(pd.DataFrame(rates))
+        return _normalize_mt5_columns(pd.DataFrame(rates)), resolved
     finally:
         mt5.shutdown()
+
+
+def load_from_mt5(
+    symbol: str,
+    n_bars: int = 10_000,
+    timeframe: str = "M5",
+    account_mode: str = "AUTO",
+) -> pd.DataFrame:
+    df, _resolved = _load_from_mt5_with_symbol(
+        symbol=symbol,
+        n_bars=n_bars,
+        timeframe=timeframe,
+        account_mode=account_mode,
+    )
+    return df
 
 
 def generate_demo_data(
@@ -233,6 +251,7 @@ def load_data(
     demo_seed: int = 42,
     csv_path: Optional[Path] = None,
     source: str = "auto",
+    account_mode: str = "AUTO",
 ) -> tuple[pd.DataFrame, str]:
     src = source.lower()
     if demo or src == "demo":
@@ -244,12 +263,16 @@ def load_data(
         return load_csv(csv_path), f"CSV file ({csv_path.name})"
 
     if src == "mt5":
-        df = load_from_mt5(symbol=symbol, n_bars=mt5_bars, timeframe=timeframe)
-        return df, f"MetaTrader 5 ({symbol}, {timeframe})"
+        df, resolved = _load_from_mt5_with_symbol(
+            symbol=symbol, n_bars=mt5_bars, timeframe=timeframe, account_mode=account_mode
+        )
+        return df, f"MetaTrader 5 ({resolved}, {timeframe})"
 
     local_file = find_local_data_file()
     if local_file is not None:
         return load_csv(local_file), f"auto-detected file ({local_file.name})"
 
-    df = load_from_mt5(symbol=symbol, n_bars=mt5_bars, timeframe=timeframe)
-    return df, f"MetaTrader 5 ({symbol}, {timeframe})"
+    df, resolved = _load_from_mt5_with_symbol(
+        symbol=symbol, n_bars=mt5_bars, timeframe=timeframe, account_mode=account_mode
+    )
+    return df, f"MetaTrader 5 ({resolved}, {timeframe})"

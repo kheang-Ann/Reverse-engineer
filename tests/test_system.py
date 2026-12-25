@@ -12,6 +12,19 @@ import pandas as pd
 
 from trading_system.core.config import JOURNAL_PATH
 from trading_system.core.models import StrategyConfig, TradeTelemetry
+from trading_system.core.symbols import (
+    adapt_symbol_for_mode,
+    cent_to_major_amount,
+    discover_broker_symbols,
+    extract_base_symbol,
+    format_money,
+    is_cent_account,
+    is_cent_currency,
+    is_cent_symbol,
+    is_index_symbol,
+    resolve_mt5_symbol,
+    symbols_same_instrument,
+)
 from trading_system.data.loader import find_local_data_file, generate_demo_data, load_data
 from trading_system.execution import PaperBroker, RiskManager, run_all_strategies_benchmark, run_backtest
 from trading_system.journal import (
@@ -85,24 +98,79 @@ def test_plugin_registry_and_dynamic_extension():
         _REGISTRY.pop("_TEMP_DUMMY", None)
 
 
+def _seed_sample_journal(csv_path: Path) -> None:
+    """Create a deterministic trade journal fixture with duplicates, BE mislabels, toxic hour & wide SLs."""
+    # 6 wide-SL losses (>=12 pts) on LONG at 19:00 local (= 12:00 UTC), 0 wins -> triggers toxic hour, SL cap & LONG throttle
+    for i in range(6):
+        tkt = str(4711387400 + i)
+        append_journal_row({
+            "timestamp": f"2026-12-20 19:{i * 5:02d}:00", "ticket": tkt, "symbol": "XAUUSDm", "timeframe": "M5",
+            "style": "SCALPING", "direction": "LONG", "lots": "0.10", "entry_price": "3600.000",
+            "sl": "3586.000", "tp": "3628.000", "exit_price": "", "profit": "", "outcome": "OPEN",
+            "mode": "LIVE", "reason_context": "wide SL test",
+        }, path=csv_path, deduplicate_close=False)
+        append_journal_row({
+            "timestamp": f"2026-12-20 19:{i * 5 + 3:02d}:00", "ticket": tkt, "symbol": "XAUUSDm", "timeframe": "M5",
+            "style": "SCALPING", "direction": "CLOSE_SELL", "lots": "0.10", "entry_price": "3600.000",
+            "sl": "3586.000", "tp": "3628.000", "exit_price": "3586.000", "profit": "-180.00", "outcome": "LOSS",
+            "mode": "LIVE", "reason_context": "SL hit",
+        }, path=csv_path, deduplicate_close=False)
+
+    # 3 more LONG losses + 1 LONG win so LONG has 10 trades with low PF
+    for i in range(3):
+        tkt = str(4711387410 + i)
+        append_journal_row({
+            "timestamp": f"2026-12-21 15:{i * 10:02d}:00", "ticket": tkt, "symbol": "XAUUSDm", "timeframe": "M5",
+            "style": "SCALPING", "direction": "LONG", "lots": "0.10", "entry_price": "3600.000",
+            "sl": "3594.000", "tp": "3612.000", "exit_price": "", "profit": "", "outcome": "OPEN",
+            "mode": "LIVE", "reason_context": "normal SL",
+        }, path=csv_path, deduplicate_close=False)
+        append_journal_row({
+            "timestamp": f"2026-12-21 15:{i * 10 + 5:02d}:00", "ticket": tkt, "symbol": "XAUUSDm", "timeframe": "M5",
+            "style": "SCALPING", "direction": "CLOSE_SELL", "lots": "0.10", "entry_price": "3600.000",
+            "sl": "3594.000", "tp": "3612.000", "exit_price": "3594.000", "profit": "-120.00", "outcome": "LOSS",
+            "mode": "LIVE", "reason_context": "SL hit",
+        }, path=csv_path, deduplicate_close=False)
+
+    # 1 winning trade (plus 1 duplicate close row) + 2 mislabeled BE trades
+    win_row = {
+        "timestamp": "2026-12-21 16:10:00", "ticket": "4711387419", "symbol": "XAUUSDm", "timeframe": "M5",
+        "style": "SCALPING", "direction": "CLOSE_SELL", "lots": "0.10", "entry_price": "3600.000",
+        "sl": "3595.000", "tp": "3610.000", "exit_price": "3610.000", "profit": "453.85", "outcome": "WIN",
+        "mode": "LIVE", "reason_context": "TP hit",
+    }
+    append_journal_row(win_row, path=csv_path, deduplicate_close=False)
+    append_journal_row(win_row, path=csv_path, deduplicate_close=False)  # duplicate close
+
+    for i, pnl in enumerate(("0.13", "-0.65")):
+        append_journal_row({
+            "timestamp": f"2026-12-21 17:{i * 10:02d}:00", "ticket": str(4711387430 + i), "symbol": "XAUUSDm",
+            "timeframe": "M5", "style": "SCALPING", "direction": "CLOSE_BUY", "lots": "0.10",
+            "entry_price": "3600.000", "sl": "3605.000", "tp": "3590.000", "exit_price": "3600.000",
+            "profit": pnl, "outcome": "WIN", "mode": "LIVE", "reason_context": "mislabeled BE",
+        }, path=csv_path, deduplicate_close=False)
+
+
 # ------------------------------------------------------------------
 # 2. Forensic Journal & Closed-Loop Adaptive Learner
 # ------------------------------------------------------------------
 def test_journal_analysis_and_repair(tmp_path: Path):
-    a = analyze_journal(JOURNAL_PATH)
-    assert a.unique_close_count == 31
-    assert a.duplicate_close_count == 7
-    assert a.mislabeled_be_count == 7
-    assert abs(a.true_net_pnl - (-2327.95)) < 0.05
+    tmp_csv = tmp_path / "trade_journal.csv"
+    _seed_sample_journal(tmp_csv)
+
+    a = analyze_journal(tmp_csv)
+    assert a.unique_close_count == 12
+    assert a.duplicate_close_count == 1
+    assert a.mislabeled_be_count == 2
+    expected_net = -180.0 * 6 - 120.0 * 3 + 453.85 + 0.13 - 0.65
+    assert abs(a.true_net_pnl - expected_net) < 0.05
 
     assert classify_outcome(0.13) == "BE"
     assert classify_outcome(-0.65) == "BE"
     assert classify_outcome(162.25) == "WIN"
 
-    tmp_csv = tmp_path / "trade_journal.csv"
-    shutil.copy2(JOURNAL_PATH, tmp_csv)
     backup, dups, be_fixed = repair_journal_file(tmp_csv)
-    assert backup.exists() and dups == 7 and be_fixed == 7
+    assert backup.exists() and dups == 1 and be_fixed == 2
     assert load_existing_close_tickets(tmp_csv)
     assert append_journal_row({"ticket": "4711387419", "outcome": "WIN", "profit": "453.85"}, path=tmp_csv) is False
 
@@ -112,7 +180,7 @@ def test_closed_loop_adaptive_learner_and_risk_guard(tmp_path: Path):
     tmp_tel = tmp_path / "trade_telemetry.jsonl"
     tmp_lessons = tmp_path / "lessons_learned.json"
     tmp_report = tmp_path / "learning_report.md"
-    shutil.copy2(JOURNAL_PATH, tmp_csv)
+    _seed_sample_journal(tmp_csv)
 
     # Seed rich telemetry with losers that hit >= 1.0R MFE before reversing!
     for i in range(4):
@@ -147,13 +215,17 @@ def test_closed_loop_adaptive_learner_and_risk_guard(tmp_path: Path):
     d_hour = rm.evaluate_entry(strategy="SCALPING", side="SHORT", utc_hour=12, sl_distance_price=5.0, spread_pts=150, active_directions=[], params=base_params)
     assert d_hour.allowed is False and "toxic hour" in d_hour.reason.lower()
 
-    # Oversized SL blocked on XAUUSDm / XAUUSD, but NOT falsely blocked on USTEC!
+    # Oversized SL blocked on XAUUSDm / XAUUSD / XAUUSDc, but NOT falsely blocked on USTEC / USTECm!
     d_sl = rm.evaluate_entry(strategy="SCALPING", side="SHORT", utc_hour=8, sl_distance_price=14.0, spread_pts=150, active_directions=[], params=base_params, symbol="XAUUSDm")
     assert d_sl.allowed is False and "learned cap" in d_sl.reason.lower()
     d_sl_xau = rm.evaluate_entry(strategy="SCALPING", side="SHORT", utc_hour=8, sl_distance_price=14.0, spread_pts=30, active_directions=[], params=base_params, symbol="XAUUSD")
     assert d_sl_xau.allowed is False and "learned cap" in d_sl_xau.reason.lower()
+    d_sl_xauc = rm.evaluate_entry(strategy="SCALPING", side="SHORT", utc_hour=8, sl_distance_price=14.0, spread_pts=250, active_directions=[], params=base_params, symbol="XAUUSDc")
+    assert d_sl_xauc.allowed is False and "learned cap" in d_sl_xauc.reason.lower()
     d_sl_ustec = rm.evaluate_entry(strategy="BREAKOUT", side="SHORT", utc_hour=8, sl_distance_price=45.0, spread_pts=200, active_directions=[], params=base_params, symbol="USTEC")
     assert d_sl_ustec.allowed is True
+    d_sl_ustecm = rm.evaluate_entry(strategy="BREAKOUT", side="SHORT", utc_hour=8, sl_distance_price=45.0, spread_pts=200, active_directions=[], params=base_params, symbol="USTECm")
+    assert d_sl_ustecm.allowed is True
 
     # Throttled LONG side scales risk to 0.5x
     d_long = rm.evaluate_entry(strategy="SWING", side="LONG", utc_hour=8, sl_distance_price=6.0, spread_pts=150, active_directions=[], params=base_params)
@@ -273,6 +345,11 @@ def test_modular_gui_smoke(tmp_path: Path, monkeypatch):
     from gui import StrategyMinerGUI
 
     monkeypatch.setattr(lta_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    tmp_csv = tmp_path / "trade_journal.csv"
+    _seed_sample_journal(tmp_csv)
+    monkeypatch.setattr(lta_mod, "JOURNAL_PATH", tmp_csv)
+    monkeypatch.setattr(lta_mod, "LESSONS_PATH", tmp_path / "lessons.json")
+    monkeypatch.setattr(lta_mod, "TELEMETRY_PATH", tmp_path / "telemetry.jsonl")
 
     r1 = tk.Tk()
     r1.withdraw()
@@ -409,6 +486,11 @@ def test_real_mt5_balance_capture_and_paper_sync(tmp_path: Path, monkeypatch):
     from live_trader_gui import LiveTraderGUI
 
     monkeypatch.setattr(lta_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    tmp_csv = tmp_path / "trade_journal.csv"
+    _seed_sample_journal(tmp_csv)
+    monkeypatch.setattr(lta_mod, "JOURNAL_PATH", tmp_csv)
+    monkeypatch.setattr(lta_mod, "LESSONS_PATH", tmp_path / "lessons.json")
+    monkeypatch.setattr(lta_mod, "TELEMETRY_PATH", tmp_path / "telemetry.jsonl")
 
     class _MockAcctMT5:
         ACCOUNT_TRADE_MODE_DEMO = 0
@@ -463,6 +545,227 @@ def test_real_mt5_balance_capture_and_paper_sync(tmp_path: Path, monkeypatch):
         app.dry_run_var.set(False)
         app.on_dry_run_toggled()
         assert app.balance_sub_var.get() == "Live MT5 Real #55123456"
+    finally:
+        app._closed = True
+        root.destroy()
+
+
+# ------------------------------------------------------------------
+# 8. Exness Cent (USC / -c) & USD (USD / -m / Raw) Dual-Account Engine
+# ------------------------------------------------------------------
+def test_exness_cent_and_usd_symbol_engine():
+    # Base symbol & suffix extraction (must NEVER strip trailing 'C' from USTEC!)
+    assert extract_base_symbol("XAUUSDc") == ("XAUUSD", "c")
+    assert extract_base_symbol("XAUUSDm") == ("XAUUSD", "m")
+    assert extract_base_symbol("XAUUSD") == ("XAUUSD", "")
+    assert extract_base_symbol("XAUUSD.c") == ("XAUUSD", ".c")
+    assert extract_base_symbol("XAUUSDC") == ("XAUUSD", "c")
+    assert extract_base_symbol("eurusdc") == ("EURUSD", "c")
+    assert extract_base_symbol("GBPUSDc") == ("GBPUSD", "c")
+    assert extract_base_symbol("USDJPYc") == ("USDJPY", "c")
+    assert extract_base_symbol("USTEC") == ("USTEC", "")
+    assert extract_base_symbol("USTECm") == ("USTEC", "m")
+    assert extract_base_symbol("US30") == ("US30", "")
+    assert extract_base_symbol("US30m") == ("US30", "m")
+
+    # Instrument matching across Cent, Standard, and Raw symbols
+    assert symbols_same_instrument("XAUUSDc", "XAUUSDm") is True
+    assert symbols_same_instrument("XAUUSDc", "XAUUSD") is True
+    assert symbols_same_instrument("USTEC", "USTECm") is True
+    assert symbols_same_instrument("US30", "US30m") is True
+    assert symbols_same_instrument("XAUUSDc", "USTEC") is False
+    assert is_cent_symbol("XAUUSDc") is True
+    assert is_cent_symbol("USTEC") is False
+    assert is_index_symbol("USTECm") is True
+    assert is_index_symbol("XAUUSDc") is False
+
+    # Mode adaptation
+    assert adapt_symbol_for_mode("XAUUSDm", "EXNESS_CENT") == "XAUUSDc"
+    assert adapt_symbol_for_mode("EURUSD", "EXNESS_CENT") == "EURUSDc"
+    assert adapt_symbol_for_mode("XAUUSDc", "EXNESS_STD") == "XAUUSDm"
+    assert adapt_symbol_for_mode("XAUUSDc", "USD_RAW") == "XAUUSD"
+    assert adapt_symbol_for_mode("XAUUSDm", "AUTO", is_cent=True) == "XAUUSDc"
+    assert adapt_symbol_for_mode("XAUUSDc", "AUTO", is_cent=False) == "XAUUSDm"
+
+    # Cent currency & formatting
+    assert is_cent_currency("USC") is True
+    assert is_cent_currency("EUC") is True
+    assert is_cent_currency("USD") is False
+    assert is_cent_account(currency="USC", server="Exness-MT5Real12") is True
+    assert is_cent_account(currency="USD", server="Exness-MT5Real12") is False
+    assert cent_to_major_amount(10_000.0, "USC") == (100.0, "USD")
+    assert format_money(10_000.0, "USC") == "10,000.00 USC"
+    assert format_money(-25.5, "USC", signed=True) == "-25.50 USC"
+    assert format_money(12.5, "USD", signed=True) == "+$12.50"
+    assert format_money(-12.5, "USD", signed=True) == "-$12.50"
+
+
+def test_mt5_dual_account_symbol_resolution():
+    from types import SimpleNamespace
+    import pytest
+
+    class _MockBrokerMT5:
+        SYMBOL_TRADE_MODE_DISABLED = 0
+        SYMBOL_TRADE_MODE_CLOSEONLY = 3
+        SYMBOL_TRADE_MODE_FULL = 4
+
+        def __init__(self, currency: str, server: str, symbols: dict[str, SimpleNamespace]):
+            self._currency = currency
+            self._server = server
+            self._symbols = symbols
+            self.selected: list[str] = []
+
+        def account_info(self):
+            return SimpleNamespace(currency=self._currency, server=self._server)
+
+        def symbol_info(self, name: str):
+            return self._symbols.get(name)
+
+        def symbols_get(self, group: str = "*"):
+            needle = group.strip("*").upper()
+            return tuple(info for name, info in self._symbols.items() if needle in name.upper())
+
+        def symbol_select(self, name: str, enable: bool):
+            if name in self._symbols:
+                self.selected.append(name)
+                return True
+            return False
+
+        def last_error(self):
+            return (-1, "mock")
+
+    # 1) Exness Cent account (USC): XAUUSDm disabled, XAUUSDc & EURUSDc full-tradeable
+    cent_mt5 = _MockBrokerMT5(
+        currency="USC",
+        server="Exness-MT5Real9",
+        symbols={
+            "XAUUSDm": SimpleNamespace(name="XAUUSDm", trade_mode=0, visible=False),
+            "XAUUSDc": SimpleNamespace(name="XAUUSDc", trade_mode=4, visible=True),
+            "EURUSDc": SimpleNamespace(name="EURUSDc", trade_mode=4, visible=True),
+            "GBPUSDc": SimpleNamespace(name="GBPUSDc", trade_mode=4, visible=True),
+            "USDJPYc": SimpleNamespace(name="USDJPYc", trade_mode=4, visible=True),
+            "USTEC": SimpleNamespace(name="USTEC", trade_mode=0, visible=False),
+        },
+    )
+    resolved_xau, meta_xau = resolve_mt5_symbol(cent_mt5, "XAUUSDm", account_mode="AUTO")
+    assert resolved_xau == "XAUUSDc"
+    assert meta_xau["adapted"] is True and meta_xau["is_cent"] is True
+
+    resolved_eur, _ = resolve_mt5_symbol(cent_mt5, "EURUSD", account_mode="AUTO")
+    assert resolved_eur == "EURUSDc"
+
+    discovered_cent = discover_broker_symbols(cent_mt5, is_cent=True, account_mode="AUTO")
+    assert discovered_cent == ("XAUUSDc", "EURUSDc", "GBPUSDc", "USDJPYc")
+
+    # Index on Cent account produces a clear actionable error
+    with pytest.raises(RuntimeError, match="Exness Cent"):
+        resolve_mt5_symbol(cent_mt5, "USTEC", account_mode="AUTO", require_tradeable=True)
+
+    # 2) Exness Standard USD account: XAUUSDc disabled/missing, XAUUSDm & USTECm full-tradeable
+    std_mt5 = _MockBrokerMT5(
+        currency="USD",
+        server="Exness-MT5Real3",
+        symbols={
+            "XAUUSDc": SimpleNamespace(name="XAUUSDc", trade_mode=0, visible=False),
+            "XAUUSDm": SimpleNamespace(name="XAUUSDm", trade_mode=4, visible=True),
+            "EURUSDm": SimpleNamespace(name="EURUSDm", trade_mode=4, visible=True),
+            "USTECm": SimpleNamespace(name="USTECm", trade_mode=4, visible=True),
+        },
+    )
+    resolved_std, meta_std = resolve_mt5_symbol(std_mt5, "XAUUSDc", account_mode="AUTO")
+    assert resolved_std == "XAUUSDm"
+    assert meta_std["adapted"] is True and meta_std["is_cent"] is False
+    resolved_ustec, _ = resolve_mt5_symbol(std_mt5, "USTEC", account_mode="AUTO")
+    assert resolved_ustec == "USTECm"
+
+    # 3) Exness Pro / Raw USD account: unsuffixed XAUUSD & EURUSD full-tradeable
+    raw_mt5 = _MockBrokerMT5(
+        currency="USD",
+        server="Exness-MT5Real5",
+        symbols={
+            "XAUUSD": SimpleNamespace(name="XAUUSD", trade_mode=4, visible=True),
+            "EURUSD": SimpleNamespace(name="EURUSD", trade_mode=4, visible=True),
+        },
+    )
+    resolved_raw, _ = resolve_mt5_symbol(raw_mt5, "XAUUSDc", account_mode="AUTO")
+    assert resolved_raw == "XAUUSD"
+
+
+def test_cent_and_small_usd_risk_and_classification():
+    # Exness Cent ($100 = 10,000 USC), 0.5% risk = 50 USC, XAUUSDc SL=$5.00, tick_size=0.001, tick_val=0.10 USC
+    lots_cent = calculate_dynamic_lot_size(
+        balance=10_000.0,
+        risk_percent=0.5,
+        sl_distance_price=5.0,
+        tick_value=0.10,
+        tick_size=0.001,
+        volume_min=0.01,
+        volume_max=200.0,
+        volume_step=0.01,
+    )
+    assert lots_cent == 0.10  # 0.10 cent lots -> 5000 ticks * 0.10 * 0.10 = 50 USC = 0.5%
+
+    # Small USD ($100) and small Cent (1,000 USC = $10) must classify real wins/losses properly when risk_usd is known
+    assert classify_outcome(1.00, risk_usd=0.50) == "WIN"
+    assert classify_outcome(-0.50, risk_usd=0.50) == "LOSS"
+    assert classify_outcome(0.05, risk_usd=0.50) == "BE"
+    assert classify_outcome(10.0, risk_usd=5.0) == "WIN"
+    assert classify_outcome(-5.0, risk_usd=5.0) == "LOSS"
+    assert classify_outcome(0.40, risk_usd=5.0) == "BE"
+
+
+def test_live_trader_dual_cent_and_usd_ui(tmp_path: Path, monkeypatch):
+    import trading_system.ui.live_trader_app as lta_mod
+    from live_trader_gui import LiveTraderGUI
+
+    monkeypatch.setattr(lta_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(lta_mod, "JOURNAL_PATH", tmp_path / "empty_journal.csv")
+    monkeypatch.setattr(lta_mod, "LESSONS_PATH", tmp_path / "lessons.json")
+    monkeypatch.setattr(lta_mod, "TELEMETRY_PATH", tmp_path / "telemetry.jsonl")
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app = LiveTraderGUI(root)
+        # Start with legacy USD symbol XAUUSDm; sync an Exness Cent (USC) snapshot
+        app.symbol_var.set("XAUUSDm")
+        cent_snap = {
+            "balance": 10_000.0,
+            "equity": 10_250.0,
+            "profit": 250.0,
+            "margin_free": 9_500.0,
+            "currency": "USC",
+            "is_cent": True,
+            "login": 99887766,
+            "server": "Exness-MT5Real9",
+            "account_type": "Real",
+            "available_symbols": ["XAUUSDc", "EURUSDc", "GBPUSDc", "USDJPYc"],
+        }
+        app._apply_account_snapshot(cent_snap)
+        app._sync_ui_for_connected_account(log_adaptation=False)
+
+        assert app.balance_var.get() == "10,000.00 USC"
+        assert app.equity_var.get() == "10,250.00 USC"
+        assert "Cent ≈ $100.00" in app.balance_sub_var.get()
+        assert app.symbol_var.get() == "XAUUSDc"
+        assert "EURUSDc" in app.console_tab.symbol_cb["values"]
+
+        # Switching to EXNESS_STD converts XAUUSDc -> XAUUSDm and exposes indices
+        app.account_mode_var.set("EXNESS_STD")
+        app.on_account_mode_changed(log_change=False)
+        assert app.symbol_var.get() == "XAUUSDm"
+        assert "USTECm" in app.console_tab.symbol_cb["values"]
+
+        # Picking an index then switching to EXNESS_CENT falls back cleanly to XAUUSDc
+        app.symbol_var.set("USTECm")
+        app.account_mode_var.set("EXNESS_CENT")
+        app.on_account_mode_changed(log_change=False)
+        assert app.symbol_var.get() == "XAUUSDc"
+
+        # Switching to USD_RAW strips suffix cleanly -> XAUUSD
+        app.account_mode_var.set("USD_RAW")
+        app.on_account_mode_changed(log_change=False)
+        assert app.symbol_var.get() == "XAUUSD"
     finally:
         app._closed = True
         root.destroy()

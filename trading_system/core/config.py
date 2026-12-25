@@ -8,6 +8,14 @@ from pathlib import Path
 from typing import Any
 
 
+from trading_system.core.symbols import (
+    ACCOUNT_MODES,
+    CENT_SYMBOLS,
+    DEFAULT_SYMBOLS,
+    EXNESS_STD_SYMBOLS,
+    RAW_USD_SYMBOLS,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 JOURNAL_PATH = PROJECT_ROOT / "trade_journal.csv"
 TELEMETRY_PATH = PROJECT_ROOT / "trade_telemetry.jsonl"
@@ -16,7 +24,6 @@ SETTINGS_PATH = PROJECT_ROOT / "live_trader_settings.json"
 LEARNING_REPORT_PATH = PROJECT_ROOT / "learning_report.md"
 
 TIMEFRAME_NAMES = ("M1", "M5", "M15", "M30", "H1")
-DEFAULT_SYMBOLS = ("XAUUSDm", "XAUUSD", "USTEC", "EURUSD", "GBPUSD", "US30", "USDJPY")
 
 
 @dataclass
