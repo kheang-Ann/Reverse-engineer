@@ -1,0 +1,95 @@
+# =====================================================================
+# Secrets, Credentials & Environment Files (NEVER commit)
+# =====================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+secrets.json
+secrets.yaml
+secrets.yml
+credentials*.json
+*token*.json
+mt5_credentials*
+broker_config*
+
+# =====================================================================
+# Personal Trading State, Live Journals, Telemetry & Generated Reports
+# =====================================================================
+live_trader_settings.json
+trade_journal.csv
+*.backup_*.csv
+trade_telemetry.jsonl
+lessons_learned.json
+learning_report.md
+best_strategy_rules.pine
+execution_log*.txt
+*.log
+logs/
+
+# =====================================================================
+# Local Market Data Dumps & Databases
+# =====================================================================
+*.db
+*.sqlite
+*.sqlite3
+*.parquet
+*.feather
+*.h5
+*.pkl
+*.pickle
+data/*.csv
+data/*.txt
+*_OHLCV*.csv
+*_M1*.csv
+*_M5*.csv
+*_M15*.csv
+*_H1*.csv
+
+# =====================================================================
+# MetaTrader 5 / MQL5 Compiled Binaries, Presets & Configs
+# =====================================================================
+*.ex5
+*.ex4
+*.set
+*.opt
+*.tst
+*.hcc
+*.hc
+*.tkc
+*.ini
+
+# =====================================================================
+# Python Caches, Virtual Environments & Test/Build Artifacts
+# =====================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# =====================================================================
+# IDE & OS Files
+# =====================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
