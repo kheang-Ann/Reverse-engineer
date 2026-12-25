@@ -1,4 +1,4 @@
-# MT5 Auto-Trader Pro & Strategy Reverse-Engineer (v3.0)
+# MT5 Auto-Trader Pro & Strategy Reverse-Engineer (v3.0) (v2.10) 
 
 A modular, zero-lookahead quantitative trading, multi-strategy backtesting, closed-loop self-learning trade journal, and ML rule reverse-engineering platform built for **MetaTrader 5** (Gold `XAUUSD`, Indices `USTEC`/`US30`, and Forex pairs).
 
